@@ -1,0 +1,91 @@
+name: API tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Sprout lives in wion-pilot, so a change there can break these tests without any push here.
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api-tests:
+    name: REST Assured tests against Sprout
+    runs-on: ubuntu-latest
+    env:
+      SPROUT_PORT: '4700'
+      SPROUT_URL: http://localhost:4700
+    steps:
+      - name: Check out wion-rest
+        uses: actions/checkout@v7
+        with:
+          # CI never pushes, so the token doesn't need to stay in .git/config.
+          persist-credentials: false
+
+      - name: Check out Sprout (it lives in wion-pilot)
+        uses: actions/checkout@v7
+        with:
+          repository: hoopsmax/wion-pilot
+          path: wion-pilot
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: wion-pilot/.nvmrc
+          cache: npm
+          cache-dependency-path: wion-pilot/package-lock.json
+
+      - name: Build Sprout
+        working-directory: wion-pilot
+        run: |
+          npm ci
+          npm run build -w @wion-pilot/sprout
+
+      - name: Start Sprout in test mode
+        working-directory: wion-pilot
+        env:
+          SPROUT_TEST_MODE: '1'
+          # A new data file, so every run starts from the seed data.
+          SPROUT_DATA_FILE: ${{ runner.temp }}/sprout-data.json
+        run: |
+          nohup npm start -w @wion-pilot/sprout > "$RUNNER_TEMP/sprout.log" 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl --silent --output /dev/null "$SPROUT_URL/api/plants"; then
+              echo "Sprout runs at $SPROUT_URL"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Sprout did not start within 30 seconds. Its log:"
+          cat "$RUNNER_TEMP/sprout.log"
+          exit 1
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Run the API tests
+        run: mvn --batch-mode --no-transfer-progress test
+
+      - name: Write the test summary
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/junit_summary.py target/surefire-reports >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the JUnit report
+        # Also (and especially) when tests fail: the XML holds each failure with its request and response.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-report
+          path: target/surefire-reports/
+          retention-days: 14
+
+      - name: Show the Sprout log
+        if: ${{ failure() }}
+        run: cat "$RUNNER_TEMP/sprout.log"

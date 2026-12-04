@@ -1,0 +1,6 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "Plant list",
+  "type": "array",
+  "items": { "$ref": "plant.json#" }
+}
